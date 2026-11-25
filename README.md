@@ -70,6 +70,8 @@ Full connectivity maps:
 ```notebooks/connectivity_weights.ipynb``` (Fig S5 & Fig S6)
 
 ### Details for Shahbazi et al. (in preparation)
+
+#### Model training 
 New models are all in the `MNISymC3` space. 
 
 More detailed exploration for connectivity models with the following non-backwards compatible changes: 
@@ -82,3 +84,6 @@ More detailed exploration for connectivity models with the following non-backwar
 * For the paper we then also report the leave-one-out performances at that regualization level. 
 * `avg` is the averaged individual models, and `group` are the averaged group models from the single dataset models. 
 
+#### Model Evaluation 
+
+see ```notebooks/10. Shahbazi_2027/01_Generalization.ipynb``` -> Figure 1 and results 
