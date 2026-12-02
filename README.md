@@ -71,6 +71,14 @@ Full connectivity maps:
 
 ### Details for Shahbazi et al. (in preparation)
 
+#### Figures and reported statistics
+
+| Figure | Notebook | Results |
+| --- | --- | --- |
+| 1. Model generalization | [01_Generalization.ipynb](notebooks/10.%20Shahbazi_2027/01_Generalization.ipynb) | Cross-dataset prediction performance, model comparisons, and statistical tests |
+| 2. Model weights | [02_weightanalysis.ipynb](notebooks/10.%20Shahbazi_2027/02_weightanalysis.ipynb) | Weight sparsity, Ridge–NNLS agreement, and cerebellar maps |
+| 3. Yeo networks | [03_yeonetworks.ipynb](notebooks/10.%20Shahbazi_2027/03_yeonetworks.ipynb) | Network projections, convergence, network size, and the effect of excluding networks during training |
+
 #### Model training 
 New models are all in the `MNISymC3` space. 
 
@@ -82,8 +90,4 @@ More detailed exploration for connectivity models with the following non-backwar
 * Multi-dataset models are traiend on the concatinated data across datasets with codes (`MdWfIbDeHtNiSoScLa`) for the nine datasets (`gl.ds_code`). Using NNLS and L2Reg. 
 * Regularization was determined by doing leave-one-dataset-out cross-validation and finding the log-alpha that had the best performance. This resulted in NNLS to A0 and L2Reg A2.
 * For the paper we then also report the leave-one-out performances at that regualization level. 
-* `avg` is the averaged individual models, and `group` are the averaged group models from the single dataset models. 
-
-#### Model Evaluation 
-
-see ```notebooks/10. Shahbazi_2027/01_Generalization.ipynb``` -> Figure 1 and results 
+* `avg` is the averaged individual models, and `group` are the averaged group models from the single dataset models.
