@@ -79,6 +79,8 @@ Full connectivity maps:
 | 2. Model weights | [02_weightanalysis.ipynb](notebooks/10.%20Shahbazi_2027/02_weightanalysis.ipynb) | Weight sparsity, Ridge–NNLS agreement, and cerebellar maps |
 | 3. Yeo networks | [03_yeonetworks.ipynb](notebooks/10.%20Shahbazi_2027/03_yeonetworks.ipynb) | Network projections, convergence, network size, and the effect of excluding networks during training |
 
+The [paper notebook index](notebooks/10.%20Shahbazi_2027/README.md) lists individual panels, reported tests, and the workflows that produce the inputs.
+
 #### Model training 
 New models are all in the `MNISymC3` space. 
 
@@ -88,6 +90,6 @@ More detailed exploration for connectivity models with the following non-backwar
 * The datasets used and the scaling and whether rest is added is determined in `globals.py`. 
 * Single dataset modes are trained on inidividual subjects, averaged across subejcts (avg), trained on the group data (group) and trianed the the group data with subject left our (group_loo). 
 * Multi-dataset models are traiend on the concatinated data across datasets with codes (`MdWfIbDeHtNiSoScLa`) for the nine datasets (`gl.ds_code`). Using NNLS and L2Reg. 
-* Regularization was determined by doing leave-one-dataset-out cross-validation and finding the log-alpha that had the best performance. This resulted in NNLS to A0 and L2Reg A2.
-* For the paper we then also report the leave-one-out performances at that regualization level. 
+* Figure 1 reports leave-one-dataset-out performance. The global rows in the paper tables use log-alpha 4 for Ridge, 1 for NNLS, and 2 for NPLS.
+* The full nine-dataset weight maps in Figures 2 and 3 use the Ridge `A4_global` and NNLS `A1_global` models.
 * `avg` is the averaged individual models, and `group` are the averaged group models from the single dataset models.
