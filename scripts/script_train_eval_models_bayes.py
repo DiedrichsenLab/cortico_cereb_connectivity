@@ -1003,15 +1003,15 @@ if __name__ == "__main__":
    do_eval = False
    do_region_eval = False
    do_loso_fuse = False
-   do_lodo_fuse = False
+   do_lodo_fuse = True
    do_voxel_lodo_fuse = False
    do_fuse_all = False
-   do_train_global = True
+   do_train_global = False
    do_eval_global = False
    do_fuse_lodo_mix = False
-   method = 'L2reg'
+   method = 'NNLS'
    cereb_atlas = 'MNISymC3'
-   hippocampus = 'MNIAsymHippocampus'
+   hippocampus = None#'MNIAsymHippocampus'
    parcellation = 'Icosahedron1002'
    global_best_la = 0
    
@@ -1029,7 +1029,7 @@ if __name__ == "__main__":
    train_types = {
       'MDTB':        ('all',                 False,   'parcel',   0),
       'Language':    ('ses-localizer',       False,   'parcel',   2),
-      'Social':      ('ses-social',          False,   'parcel',   2),
+      'Social':      ('ses-social',          False,   'parcel',   0),
       'WMFS':        ('all',                 True,    'global',   0),
       'Demand':      ('all',                 True,    'parcel',   2),
       'Somatotopic': ('all',                 True,    'global',   0),
