@@ -2,9 +2,6 @@ import pandas as pd
 import seaborn as sns
 import matplotlib.pyplot as plt
 from matplotlib.gridspec import GridSpec
-from surfplot import Plot
-from neuromaps.datasets import fetch_fslr
-import nitools as nt
 import numpy as np
 
 
@@ -120,6 +117,10 @@ def plot_cortex_map(cifti_img,
                     threshold=None, surface='inflated',
                     cbar=True, cmap='seismic', cscale=None, cbar_loc='bottom', cbar_decimals=1,
                     alpha=0.7, zero_transparent=False):
+
+    import nitools as nt
+    from neuromaps.datasets import fetch_fslr
+    from surfplot import Plot
 
     surfaces = fetch_fslr()
 
