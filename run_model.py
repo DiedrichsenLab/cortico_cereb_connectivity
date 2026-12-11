@@ -12,6 +12,8 @@ import numpy as np
 import pandas as pd
 import nibabel as nb
 from collections import defaultdict
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from sklearn.model_selection import cross_val_score
 import Functional_Fusion.atlas_map as at # from functional fusion module
 import Functional_Fusion.dataset as fdata # from functional fusion module
@@ -59,9 +61,10 @@ def get_train_config(train_dataset = "MDTB",
       task_code (list, str): Training task codes (e.g. [1,2,3]). Defaults to "all".
       subj_list (list, str): Training subject list. Defaults to "all".
       method (str): Model class. Defaults to "NNLS".
-      log_alpha (int): log of regularization. Defaults to 8.
+      log_alpha (float or list): Log regularization value or values. Defaults to 8.
       cerebellum (str): Atlas for cerebellum. Defaults to "MNISymC3".
       cortex (str): Atlas for neocortex. Defaults to "fs32k".
+      hippocampus (str, optional): Bilateral hippocampal extraction atlas, e.g. "MNIAsymHippocampus".
       parcellation (str): Parcellation for cortex. Defaults to "Icosahedron-1002_Sym.32k".
       type (str): Training type, could be "CondHalf", "CondAll", "CondRun". see Functional_Fusion. Defaults to "CondHalf".
       crossed (str): Double crossvalidation cortex-cerebellum. ("half" (default) or None)
@@ -83,7 +86,7 @@ def get_train_config(train_dataset = "MDTB",
    train_config['task_code'] = task_code
    train_config['subj_list'] = subj_list
    train_config['method'] = method   # method used in modelling (see model.py)
-   train_config['logalpha'] = log_alpha # alpha will be np.exp(log_alpha)
+   train_config['logalpha'] = [log_alpha] if np.isscalar(log_alpha) or log_alpha is None else log_alpha
    train_config['cerebellum'] = cerebellum
    train_config['cortex'] = cortex
    train_config['parcellation'] = parcellation
@@ -169,6 +172,7 @@ def get_eval_config(eval_dataset = 'MDTB',
       task_code (str or list): List of task codes to evaluate. Defaults to 'all'.
       cerebellum (str): Atlas for cerebellum. Defaults to 'MNISymC3'.
       cortex (str): Atlas for neocortex. Defaults to "fs32k".
+      hippocampus (str, optional): Bilateral hippocampal extraction atlas, e.g. "MNIAsymHippocampus".
       parcellation (str): Parcellation for cortex. Defaults to "Icosahedron1002".
       crossed (str): Double crossvalidation cortex-cerebellum. ("half" (default) or None)
       type (str): Type of evaluation. Defaults to "CondHalf".
@@ -533,10 +537,22 @@ def exclude_network(XX, config):
        XX (ndarray): Cortical data with excluded networks set to zero.
    """
    yeo_img = nb.load(gl.conn_dir + f"/maps/yeo17_{config['parcellation']}.plabel.nii")
-   yeo_data = yeo_img.get_fdata().squeeze()
-   XX[..., :, yeo_data==config['exclude_network']] = 0.0
+   yeo_data = yeo_img.get_fdata().ravel()
+   # Cortical parcels come first, followed by any hippocampal parcels.
+   cortex = XX[..., :yeo_data.size]
+   cortex[..., yeo_data == config['exclude_network']] = 0.0
 
    return XX
+
+
+def _get_hippocampal_atlases(config):
+   """Return the parcellated atlases in Functional Fusion's left-to-right extraction order."""
+   atlases = []
+   for hemi in ('L', 'R'):
+      atlas, _ = at.get_atlas(f"{config['hippocampus']}_{hemi}")
+      atlas.get_parcel(config['hipp_label_img'])
+      atlases.append(atlas)
+   return atlases
 
 
 def get_cortical_data(dataset, sessions, subj, config):
@@ -564,32 +580,24 @@ def get_cortical_data(dataset, sessions, subj, config):
    # get the vector containing tessel labels
    X_atlas.get_parcel(config['label_img'], unite_struct = False)
    # get the mean across tessels for cortical data
-   XX, labels = fdata.agg_parcels(XX, X_atlas.label_vector, fcn=np.nanmean)
+   XX, _ = fdata.agg_parcels(XX, X_atlas.label_vector, fcn=np.nanmean)
 
-   if config['hippocampus'] is not None:
-      # Load Hippocampus data
-      HH, _, _ = fdata.get_dataset(gl.base_dir,
+   if config.get('hippocampus'):
+      HH, info_h, _ = fdata.get_dataset(gl.base_dir,
                                     dataset,
                                     sess=sessions,
                                     subj=subj,
                                     atlas=config["hippocampus"],
                                     type=config["type"])
-
-      # Average the hippocampal data over pacels
-      H_atlas_L, _ = at.get_atlas('MNIAsymHippocampus_L')
-      H_atlas_R, _ = at.get_atlas('MNIAsymHippocampus_R')
-      # get the vector containing tessel labels
-      H_atlas_L.get_parcel(config['hipp_label_img'])
-      label_L = H_atlas_L.label_vector
-      H_atlas_R.get_parcel(config['hipp_label_img'])
-      label_R = H_atlas_R.label_vector
-      label_R[label_R > 0] += 5
-      label_vector = np.concatenate([label_L, label_R])
-      # get the mean across tessels for hippocampal data
-      HH, _ = fdata.agg_parcels(HH, label_vector, fcn=np.nanmean)
-
-      # concatenate cortex with hippocampus
-      XX = np.concatenate([XX, HH], axis=-1)
+      if not info[['sess', 'names']].equals(info_h[['sess', 'names']]):
+         raise ValueError(f"Cortical and hippocampal condition rows differ for {dataset}.")
+      left, right = _get_hippocampal_atlases(config)
+      if HH.shape[-1] != left.P + right.P:
+         raise ValueError(f"Hippocampal voxel count does not match {config['hippocampus']} for {dataset}.")
+      # Aggregate each hemisphere separately so its column order matches its parcel axis.
+      HL, _ = fdata.agg_parcels(HH[..., :left.P], left.label_vector, fcn=np.nanmean)
+      HR, _ = fdata.agg_parcels(HH[..., left.P:], right.label_vector, fcn=np.nanmean)
+      XX = np.concatenate([XX, HL, HR], axis=-1)
 
    # Prepare the data and info
    XX, info = prepare_data(XX, info, config)
@@ -641,71 +649,111 @@ def get_cerebellar_data(dataset, sessions, subj, config):
    return YY, info 
 
 
+def _activity_row_axis(info, dataset):
+   names = np.asarray(dataset, dtype=object) + '_' + info['names'].to_numpy()
+   meta = [{'half': str(half)} for half in info['half']] if 'half' in info else None
+   return nb.cifti2.ScalarAxis(names, meta)
+
+
 def save_XY_data(save_name, XX, YY, config, info_x, info_y, dataset=None):
    """
    Save the preprocessed cortical and cerebellar data as CIFTI files.
 
    Args:
       save_name (str): Name to save the CIFTI files.
-      XX (ndarray): Preprocessed cortical data.
-      YY (ndarray): Preprocessed cerebellar data.
+      XX (ndarray): Condition by parcel data, with any hippocampal parcels last.
+      YY (ndarray): Condition by cerebellar voxel data.
       config (dict): Configuration dictionary.
-      info (pd.DataFrame): Information dataframe.
-      dataset (str): Name of the dataset.
+      info_x, info_y (pd.DataFrame): Information for the rows of XX and YY.
+      dataset (str or array-like, optional): Dataset name for all rows or one per row.
    """
+   if XX.ndim != 2 or YY.ndim != 2 or XX.shape[0] != YY.shape[0]:
+      raise ValueError("XX and YY must be condition-by-feature matrices with the same row count.")
 
    if dataset is None:
-      dataset = config['train_dataset']
+      dataset_name = config.get('train_dataset', config.get('eval_dataset'))
+      dataset_x = info_x.get('dataset', dataset_name)
+      dataset_y = info_y.get('dataset', dataset_name)
+   else:
+      dataset_x = dataset_y = dataset
+   Xrowaxis = _activity_row_axis(info_x, dataset_x)
+   Yrowaxis = _activity_row_axis(info_y, dataset_y)
 
-   Yatlas,_ = at.get_atlas(config['cerebellum'])
-   row_axis_y = dataset + '_' + info_y.names 
-   Ycifti = Yatlas.data_to_cifti(YY, row_axis=row_axis_y)
-   nb.save(Ycifti,f'{gl.conn_dir}/maps/{save_name}_cerebellum.dscalar.nii')
-
-   Xatlas,_ = at.get_atlas(config['cortex'])
+   Xatlas, _ = at.get_atlas(config['cortex'], gl.atlas_dir)
    Xatlas.get_parcel(config['label_img'], unite_struct=False)
    Xparcelaxis = Xatlas.get_parcel_axis()
-   if config['hippocampus']:
-      raise ValueError("Saving hippocampus data is not yet supported.")
-      Hatlas_L,_ = at.get_atlas("Platchi5_L") # fix with MNI...
-      Hatlas_L.get_parcel(config['hipp_label_img'])
-      Hparcelaxis_L = Hatlas_L.get_parcel_axis()
+   if config.get('hippocampus'):
+      left, right = _get_hippocampal_atlases(config)
+      Xparcelaxis = Xparcelaxis + left.get_parcel_axis() + right.get_parcel_axis()
 
-      Hatlas_R,_ = at.get_atlas("Platchi5_R")
-      Hatlas_R.get_parcel(config['hipp_label_img'])
-      Hparcelaxis_R = Hatlas_R.get_parcel_axis()
+   Yatlas, _ = at.get_atlas(config['cerebellum'], gl.atlas_dir)
+   if XX.shape != (len(Xrowaxis), len(Xparcelaxis)) or YY.shape != (len(Yrowaxis), Yatlas.P):
+      raise ValueError("Activity matrix dimensions do not match the CIFTI row and feature axes.")
 
-      # combine
-      Xparcelaxis = nb.cifti2.ParcelsAxis(list(Xparcelaxis) + list(Hparcelaxis_L) + list(Hparcelaxis_R))
+   Xcifti = nb.Cifti2Image(XX, header=nb.Cifti2Header.from_axes((Xrowaxis, Xparcelaxis)))
+   Ycifti = Yatlas.data_to_cifti(YY, row_axis=Yrowaxis)
+   Xcifti.nifti_header.set_intent('ConnParcelScalr')
+   Ycifti.nifti_header.set_intent('ConnDenseScalar')
 
-   row_axis_x = dataset + '_' + info_x.names 
-   Xrowaxis = nb.cifti2.ScalarAxis(row_axis_x)
-   header = nb.Cifti2Header.from_axes((Xrowaxis, Xparcelaxis))
-   Xcifti = nb.Cifti2Image(XX, header=header)
-   nb.save(Xcifti,f'{gl.conn_dir}/maps/{save_name}_cortex.pscalar.nii')
+   data_dir = Path(gl.conn_dir) / 'maps' / 'data_func'
+   data_dir.mkdir(parents=True, exist_ok=True)
+   x_name = f'{save_name}_cortex.pscalar.nii'
+   y_name = f'{save_name}_cerebellum.dscalar.nii'
+   with TemporaryDirectory(dir=data_dir) as staging_dir:
+      for name, image in [(x_name, Xcifti), (y_name, Ycifti)]:
+         nb.save(image, Path(staging_dir) / name)
+      for name in (x_name, y_name):
+         (Path(staging_dir) / name).replace(data_dir / name)
 
-   return
+
+def _load_cortical_cifti(save_name, config):
+   data_dir = Path(gl.conn_dir) / 'maps' / 'data_func'
+   image = nb.load(data_dir / f'{save_name}_cortex.pscalar.nii')
+   if config is not None:
+      axis = image.header.get_axis(1)
+      has_hippocampus = any(name.startswith('hippocampus_') for name in axis.name)
+      if has_hippocampus != bool(config.get('hippocampus')):
+         raise ValueError(f"Saved data {save_name!r} do not match the hippocampus setting in the config.")
+   return image
 
 
-def load_XY_data(save_name):
+def load_XY_data(save_name, config=None, *, return_info=False):
    """
    Load the preprocessed cortical and cerebellar data from CIFTI files.
 
    Args:
       save_name (str): Name which CIFTI files have been saved with.
+      config (dict, optional): Configuration to check for hippocampal features.
+      return_info (bool): Also return the row names and, if available, half labels.
 
    Returns:
-      XX (ndarray): Preprocessed cortical data.
-      YY (ndarray): Preprocessed cerebellar data.
+      XX, YY (ndarray): Preprocessed data as condition-by-feature matrices.
+      info_x, info_y (pd.DataFrame): Row information when return_info=True.
    """
 
+   if not save_name:
+      raise ValueError("A saved data name is required to load preprocessed data.")
    print(f'Loading preprocessed data for {save_name}')
-   
-   Ycifti = nb.load(f'{gl.conn_dir}/maps/{save_name}_cerebellum.dscalar.nii')
-   YY = Ycifti.get_fdata().squeeze()
+   Xcifti = _load_cortical_cifti(save_name, config)
+   data_dir = Path(gl.conn_dir) / 'maps' / 'data_func'
+   Ycifti = nb.load(data_dir / f'{save_name}_cerebellum.dscalar.nii')
+   if Xcifti.shape[0] != Ycifti.shape[0]:
+      raise ValueError(f"Saved data {save_name!r} have different cortical and cerebellar row counts.")
 
-   Xcifti = nb.load(f'{gl.conn_dir}/maps/{save_name}_cortex.pscalar.nii')
-   XX = Xcifti.get_fdata().squeeze()
+   XX, YY = Xcifti.get_fdata(), Ycifti.get_fdata()
+   if return_info:
+      infos = []
+      for image in (Xcifti, Ycifti):
+         axis = image.header.get_axis(0)
+         info = pd.DataFrame({'names': axis.name})
+         # Older caches record the half only as a suffix in the scalar name.
+         suffix = info['names'].str.extract(r'_half([12])$', expand=False)
+         half = pd.to_numeric(pd.Series([meta.get('half', fallback)
+                                         for meta, fallback in zip(axis.meta, suffix)]), errors='coerce')
+         if half.isin([1, 2]).all():
+            info['half'] = half.astype(int)
+         infos.append(info)
+      return XX, YY, *infos
 
    return XX, YY
 
@@ -875,9 +923,7 @@ def make_global_data(config, save_data_name=None, load_data=False):
       info_x = pd.concat(info_x_list, ignore_index=True)
       info_y = pd.concat(info_y_list, ignore_index=True)
    else:
-      XX, YY = load_XY_data(save_data_name)
-      info_x = None
-      info_y = None
+      XX, YY, info_x, info_y = load_XY_data(save_data_name, config, return_info=True)
 
    if 'exclude_network' in config.keys():
       XX = exclude_network(XX, config)
@@ -905,7 +951,7 @@ def train_global_model(config, save_path=None, mname=None, mname_ext=None, save_
    XX, YY, info_x, info_y = make_global_data(config, save_data_name=save_data_name, load_data=load_data)
 
    if save_data_name is not None and not load_data:
-      save_XY_data(save_data_name, XX, YY, config, info_x, info_y, dataset=info_x.dataset)
+      save_XY_data(save_data_name, XX, YY, config, info_x, info_y)
 
    conn_model_list = []
 
@@ -948,9 +994,11 @@ def train_global_model(config, save_path=None, mname=None, mname_ext=None, save_
          mname_spec = f"{mname_plus}_global"
 
       # Fit model, get train and validate metrics
-      if config["method"] == 'L2reg' and not load_data:
-         conn_model.fit(XX, YY, info_y)
+      if config["method"] == 'L2reg':
+         conn_model.fit(XX, YY, info_y if 'half' in info_y else None)
       elif config["method"] == 'L2reghalf':
+         if 'half' not in info_y:
+            raise ValueError("L2reghalf requires half labels in the cerebellar data.")
          conn_model.fit(XX, YY, config, info_y)
       else:
          conn_model.fit(XX, YY)
@@ -1206,10 +1254,12 @@ def eval_model(model_dirs, model_names, eval_config, model_config, save_data_nam
 
    # Get cerebellar and cortical data
    if load_data and save_data_name is not None and eval_config['cortical_act']=='avg':
-      XX, _ = load_XY_data(save_data_name)
+      XX = _load_cortical_cifti(save_data_name, eval_config).get_fdata()
    else:
       XX, _ = get_cortical_data(eval_config["eval_dataset"], eval_config["eval_ses"], eval_subj, eval_config)
    YY, _ = get_cerebellar_data(eval_config["eval_dataset"], eval_config["eval_ses"], eval_subj, eval_config)
+   if XX.shape[-2] != YY.shape[-2]:
+      raise ValueError("Cortical and cerebellar evaluation data have different row counts.")
 
    # Calculate group reliability of subjects
    group_noiseceil_lower = frel.between_subj_loo(YY)

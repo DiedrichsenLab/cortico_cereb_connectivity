@@ -52,7 +52,7 @@ def get_model(traindata=gl.traindata_string(),
             model.coef_ *= model.xscale_
         else:
             # load X
-            X = nb.load(gl.conn_dir + f"/maps/{traindata}_data_cortex.pscalar.nii").get_fdata()
+            X = nb.load(gl.conn_dir + f"/maps/data_func/{traindata}_data_cortex.pscalar.nii").get_fdata()
             model.coef_ *= np.sqrt(np.nansum(X**2, axis=0))
 
     # Normalize within each cerebellar voxel 
@@ -266,17 +266,15 @@ def stats_weight_roi_cerebellum(traindata,
     # load in the connectivity average connectivity model
 
     # Load model
-    Cereb = nb.load(f'{gl.conn_dir}/maps/MdWfIbDeHtNiSoScLa_data_cerebellum.dscalar.nii')
-    Cort = nb.load(f'{gl.conn_dir}/maps/MdWfIbDeHtNiSoScLa_data_cortex.pscalar.nii')
+    Cort_data, Cereb_data = rm.load_XY_data('MdWfIbDeHtNiSoScLa_data')
 
     # get the average cortical weights for each cerebellar parcel
     atlas_cereb,ainf = am.get_atlas(cerebellum_atlas)
     label_cereb = gl.atlas_dir + f"/{ainf['dir']}/atl-{roi_cerebellum}_space-{ainf['space']}_dseg.nii"
     atlas_cereb.get_parcel(label_cereb)
-    Cereb_V, labels = fdata.agg_parcels(Cereb.get_fdata(), atlas_cereb.label_vector, fcn=np.nanmean)
+    Cereb_V, labels = fdata.agg_parcels(Cereb_data, atlas_cereb.label_vector, fcn=np.nanmean)
     Cereb_V = Cereb_V/np.std(Cereb_V,axis=0,keepdims=True)
 
-    Cort_data = Cort.get_fdata()
     Cort_data = Cort_data/np.std(Cort_data,axis=0,keepdims=True)
     Corr = Cort_data.T @ Cereb_V/Cort_data.shape[0]
     winner = np.argmax(Corr,axis=1)+1

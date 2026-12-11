@@ -10,9 +10,8 @@ import os
 
 
 def load_X_data(traindata=gl.traindata_string()):
-    cifti_img = nb.load(gl.conn_dir + f'/maps/{traindata}_data_cortex.pscalar.nii')
-    avrg_data = cifti_img.get_fdata().squeeze()
-    return avrg_data
+    cifti_img = nb.load(gl.conn_dir + f'/maps/data_func/{traindata}_data_cortex.pscalar.nii')
+    return cifti_img.get_fdata()
 
 def get_dims():
 
@@ -36,8 +35,8 @@ def initiate_model(method='NNLS', la=0):
 
 def get_num_tasks():
     N = []
-    for ds in gl.datasets:
-        X = load_X_data(ds)
+    for ds, session in zip(gl.datasets, gl.sessions):
+        X = load_X_data(f'{ds}_{session}')
         N.append(X.shape[0])
 
     return N
