@@ -1,6 +1,11 @@
 """
-script for training models
-@ Ali Shahbazi
+Train, average, fuse, and evaluate cortico-cerebellar connectivity models.
+
+Models are stored under ``gl.conn_dir/<cerebellum>/train`` and evaluation
+summaries under ``gl.conn_dir/<cerebellum>/eval``. The switches at the
+bottom select the analyses to run when this file is executed.
+
+Author: Ali Shahbazi
 """
 import os
 import numpy as np
@@ -14,7 +19,6 @@ import cortico_cereb_connectivity.run_model as rm
 import cortico_cereb_connectivity.cio as cio
 import cortico_cereb_connectivity.model as c_model
 import cortico_cereb_connectivity.evaluation as ev
-import json
 
 def train_models(logalpha_list = [0, 2, 4, 6, 8, 10, 12],
                  crossed = "half",
@@ -33,6 +37,32 @@ def train_models(logalpha_list = [0, 2, 4, 6, 8, 10, 12],
                  cortical_cerebellar_act = 'ind',
                  save_path=None,
                  mname=None):
+   """Fit and save subject-level or group models for one dataset.
+
+   Args:
+      logalpha_list: Log regularization values. ``None`` uses the estimator default.
+      crossed: Cross-validation mode, such as ``'half'`` or ``None``.
+      type: Functional Fusion data type, such as ``'CondHalf'``.
+      train_ses: Training session or ``'all'``.
+      cond_num: Condition selection passed to the training configuration.
+      dataset: Training dataset name.
+      add_rest: Include an explicit rest condition.
+      parcellation: Cortical parcellation name.
+      subj_list: Subject IDs, indices, a subject count, or ``'all'``.
+      cerebellum: Cerebellar atlas name.
+      method: Estimator class name from ``model.py``.
+      validate_model: Legacy argument, currently unused.
+      std_cortex: Standardization mode. By default, uses global for Somatotopic
+         and WMFS and parcel-wise for other datasets.
+      std_cerebellum: Cerebellar standardization mode, or ``None`` to skip it.
+      cortical_cerebellar_act: Activity used to fit models, ``'ind'``, ``'avg'``, or ``'loo'``.
+      save_path: Optional output directory for trained models and the training TSV.
+      mname: Optional base name for the saved models.
+
+   Returns:
+      pandas.DataFrame: Training metrics and metadata for each fit.
+   """
+
 
    if std_cortex is None:
       std_cortex = 'global' if dataset=='Somatotopic' or dataset=='WMFS' else 'parcel'
@@ -56,10 +86,7 @@ def train_models(logalpha_list = [0, 2, 4, 6, 8, 10, 12],
    # get the subject list
    config["subj_list"] = rm.get_subj_list(subj_list, dataset)
 
-   if mname is None:
-      config, conn_list, df_tmp = rm.train_model(config)#, save_name=f'{dataset}_{train_ses}_data')
-   else:
-      config, conn_list, df_tmp = rm.train_model(config, mname=mname)
+   _, _, df_tmp = rm.train_model(config, save_path=save_path, mname=mname)
    return df_tmp
 
 
@@ -76,6 +103,24 @@ def avrg_model(logalpha_list = [0, 2, 4, 6, 8, 10, 12],
                avg_id = 'avg',
                model_path=None,
                mname_base=None):
+   """Average saved subject models and write a model for each regularization value.
+
+   Args:
+      logalpha_list: Log regularization values. ``None`` matches an unsuffixed fit.
+      train_data: Training dataset name.
+      train_ses: Session label in the saved model names.
+      train_run: Legacy argument, currently unused.
+      parcellation: Cortical parcellation name.
+      method: Estimator class name from ``model.py``.
+      type: Legacy argument, currently unused.
+      cerebellum: Cerebellar atlas name.
+      parameters: Fitted attributes to average, usually ``['coef_']``.
+      avrg_mode: Averaging mode passed to ``run_model.calc_avrg_model``.
+      avg_id: Suffix for the saved model, usually ``'avg'``.
+      model_path: Optional output directory. Inputs come from the standard training directory.
+      mname_base: Optional override for the training directory and model base name.
+   """
+
 
    if mname_base is None:
       mname_base = f"{train_data}_{train_ses}_{parcellation}_{method}"
@@ -83,43 +128,10 @@ def avrg_model(logalpha_list = [0, 2, 4, 6, 8, 10, 12],
       model_path = gl.conn_dir + f"/{cerebellum}/train/{mname_base}/"
    for la in logalpha_list:
       if la is not None:
-         # Generate new model
          mname_ext = f"_A{la}"
       else:
-         mname_ext = f""
+         mname_ext = ""
 
-      avrg_model,info = rm.calc_avrg_model(train_data,
-                         mname_base,
-                         mname_ext,
-                         cerebellum=cerebellum,
-                         parameters=parameters,
-                         avrg_mode=avrg_mode)
-      cio.save_model(avrg_model,info,model_path + f"/{mname_base}{mname_ext}_{avg_id}")
-
-
-def bayes_avrg_model(logalpha_list = [0, 2, 4, 6, 8, 10, 12],
-               train_data = "MDTB",
-               train_ses= "all",
-               train_run='all',
-               parcellation = 'Icosahedron1002',
-               method='L2reg',
-               type='CondHalf',
-               cerebellum='MNISymC3',
-               parameters=['coef_','coef_var'],
-               avrg_mode = 'bayes',
-               avg_id = 'bayes'):
-
-   mname_base = f"{train_data}_{train_ses}_{parcellation}_{method}"
-   model_path = gl.conn_dir + f"/{cerebellum}/train/{mname_base}/"
-   for la in logalpha_list:
-      if la is not None:
-         # Generate new model
-         mname_ext = f"_A{la}"
-      else:
-         mname_ext = f""
-
-      if 'half' in method:
-         avrg_mode = 'bayes_half'
       avrg_model,info = rm.calc_avrg_model(train_data,
                          mname_base,
                          mname_ext,
@@ -153,31 +165,42 @@ def eval_models(logalpha_list = [0, 2, 4, 6, 8, 10, 12],
                 append = False,
                 dir_extra = '',
                 ):
-   """_summary_
+   """Evaluate saved models and write one summary TSV per evaluation dataset.
 
    Args:
-       logalpha_list (list): logalpha or other extension
-       type (str): _description_. Defaults to "CondHalf".
-       train_dataset (str): _description_. Defaults to "MDTB".
-       train_ses (str): _description_. Defaults to "ses-s1".
-       method (str): _description_. Defaults to "L2regression".
-       parcellation (str): _description_. Defaults to "Icosahedron1002".
-       cerebellum (str, optional): _description_. Defaults to 'SUIT3'.
-       eval_dataset (list): _description_. Defaults to ["Demand"].
-       eval_type (list): _description_. Defaults to ["CondHalf"].
-       eval_ses (str): _description_. Defaults to "all".
-       eval_id (str): _description_. Defaults to 'Md_s1'.
-       model (str): _description_. Defaults to 'avg'.
-       mix_param (list): Percentage of subject weights if model mix. Defaults to [].
-       append (bool): Append to existing tsv file? Defaults to False.
+      logalpha_list: Log regularization values. ``None`` matches an unsuffixed fit.
+      train_dataset: Dataset used to train the saved models.
+      train_ses: Session label in the saved model names.
+      cond_num: Condition selection passed to the evaluation configuration.
+      method: Estimator class name from ``model.py``.
+      parcellation: Cortical parcellation name.
+      cerebellum: Cerebellar atlas name.
+      eval_dataset: List of datasets to evaluate.
+      eval_type: Functional Fusion data type for each evaluation dataset.
+      eval_ses: Evaluation session or ``'all'``.
+      run: Selected run numbers or ``'all'``.
+      eval_id: Suffix for the summary TSV filename.
+      crossed: Cross-validation mode, such as ``'half'`` or ``None``.
+      add_rest: Include an explicit rest condition.
+      std_cortex: Override the cortical standardization default for each dataset.
+      std_cerebellum: Cerebellar standardization mode, or ``None`` to skip it.
+      cortical_act: Use individual (``'ind'``), group (``'avg'``), or
+         leave-one-subject-out (``'loo'``) cortical activity.
+      subj_list: Subject selection for evaluation.
+      model_subj_list: Subject selection for loading subject-specific fits.
+      model: Saved model suffix or subject-specific model selection.
+      mix_param: Percentage of individual weights in a mixed model.
+      append: Append to an existing summary TSV.
+      dir_extra: Suffix for the training directory and model base name.
 
    Returns:
-       _type_: _description_
+      tuple: Summary DataFrame and voxel metrics for the final evaluation dataset.
    """
 
    for i,ed in enumerate(eval_dataset):
-      if std_cortex is None:
-         std_cortex = 'global' if ed=='Somatotopic' or ed=='WMFS' else 'parcel'
+      dataset_std = std_cortex
+      if dataset_std is None:
+         dataset_std = 'global' if ed in ('Somatotopic', 'WMFS') else 'parcel'
 
       eval_config = rm.get_eval_config(eval_dataset=ed,
                                        eval_ses=eval_ses,
@@ -189,7 +212,7 @@ def eval_models(logalpha_list = [0, 2, 4, 6, 8, 10, 12],
                                        cerebellum=cerebellum,
                                        splitby=None,
                                        add_rest=add_rest,
-                                       std_cortex=std_cortex,
+                                       std_cortex=dataset_std,
                                        std_cerebellum=std_cerebellum,
                                        subj_list=subj_list,
                                        cortical_act=cortical_act)
@@ -249,33 +272,37 @@ def eval_region_models(ext_list = [0, 2, 4, 6, 8, 10, 12],
                        model = 'avg-half',
                        mix_param = [],
                        append = False):
-   """_summary_
+   """Evaluate models separately in the 32 Nettekoven Sym32 cerebellar regions.
 
    Args:
-      ext_list (list): logalpha or other extension
-      type (str): _description_. Defaults to "CondHalf".
-      train_dataset (str): _description_. Defaults to "MDTB".
-      train_ses (str): _description_. Defaults to "ses-s1".
-      method (str): _description_. Defaults to "L2regression".
-      parcellation (str): _description_. Defaults to "Icosahedron1002".
-      cerebellum (str, optional): _description_. Defaults to 'SUIT3'.
-      eval_dataset (list): _description_. Defaults to ["Demand"].
-      n_regions (int): Number of regions to evaluate. Defaults to 16.
-      eval_type (list): _description_. Defaults to ["CondHalf"].
-      eval_ses (str): _description_. Defaults to "all".
-      eval_id (str): _description_. Defaults to 'Md_s1'.
-      model (str): _description_. Defaults to 'avg'.
-      mix_param (list): Percentage of subject weights if model mix. Defaults to [].
-      append (bool): Append to existing tsv file? Defaults to False.
-
-   Returns:
-       _type_: _description_
+      ext_list: Log regularization values used in the saved model names.
+      train_dataset: Dataset used to train the models.
+      train_ses: Session label in the saved model names.
+      train_run: Legacy argument, currently unused.
+      method: Estimator class name from ``model.py``.
+      parcellation: Cortical parcellation name.
+      cerebellum: Cerebellar atlas name.
+      eval_dataset: List of datasets to evaluate.
+      eval_type: Functional Fusion data type for each evaluation dataset.
+      eval_ses: Evaluation session or ``'all'``.
+      eval_run: Selected run numbers or ``'all'``.
+      eval_id: Suffix for the summary TSV filename.
+      crossed: Cross-validation mode, such as ``'half'`` or ``None``.
+      add_rest: Include an explicit rest condition.
+      std_cortex: Override the cortical standardization default for each dataset.
+      std_cerebellum: Cerebellar standardization mode, or ``None`` to skip it.
+      subj_list: Requested evaluation subjects. The current loop uses all participants.
+      model_subj_list: Requested subject selection for loading subject-specific fits.
+      model: Select ``'avg-half'`` or leave-one-subject-out (``'loo'``) models.
+      mix_param: Legacy argument for mixing weights.
+      append: Append to an existing regional summary TSV.
    """
 
    for i,ed in enumerate(eval_dataset):
 
-      if std_cortex is None:
-         std_cortex = 'global' if ed=='Somatotopic' or ed=='WMFS' else 'parcel'
+      dataset_std = std_cortex
+      if dataset_std is None:
+         dataset_std = 'global' if ed in ('Somatotopic', 'WMFS') else 'parcel'
 
       config = rm.get_eval_config(train_dataset=train_dataset,
                                  eval_dataset=ed,
@@ -287,7 +314,7 @@ def eval_region_models(ext_list = [0, 2, 4, 6, 8, 10, 12],
                                  cerebellum=cerebellum,
                                  splitby=None,
                                  add_rest=add_rest,
-                                 std_cortex=std_cortex,
+                                 std_cortex=dataset_std,
                                  std_cerebellum=std_cerebellum,
                                  subj_list=subj_list,
                                  model_subj_list=model_subj_list,
@@ -449,13 +476,30 @@ def fuse_models_loso(train_datasets=['MDTB', 'Language', 'WMFS', 'Demand', 'Soma
                     eval_ses=['all', 'ses-localizer', 'all', 'all', 'all', 'all', 'all'],
                     logalpha=[8, 8, 8, 8, 8, 10, 8],
                     weight=[1, 1, 1, 1, 1, 1, 1],
-                    model='avg',   # "avg" or "bayes"
+                    model='avg',
                     method='L2reghalf',   # should be L2reghalf if weight='voxel-rel'
                     parcellation='Icosahedron1002',
                     cerebellum='MNISymC3',
                     eval_id='Fus-avg'):
     
    # First load all basic dataset models
+   """Evaluate fused models that hold out each evaluation subject in turn.
+
+   Args:
+      train_datasets: Datasets contributing fitted models.
+      train_ses: Training session for each training dataset.
+      eval_datasets: Evaluation datasets, each present in ``train_datasets``.
+      eval_ses: Session for each evaluation dataset.
+      logalpha: Log regularization value for each training dataset.
+      weight: Per-dataset weights, ``'num_subj'`` for participant counts,
+         or ``'voxel-rel'`` / ``'voxel-rel-WTA'`` for split-half reliability.
+      model: Suffix of the dataset-level fits, such as ``'avg'``.
+      method: Estimator class name. Voxel reliability uses ``'L2reghalf'``.
+      parcellation: Cortical parcellation name.
+      cerebellum: Cerebellar atlas name.
+      eval_id: Suffix for the per-dataset summary TSVs.
+   """
+
    coef_list = []
    num_subj = []
    rel_map_list = []
@@ -578,71 +622,44 @@ def fuse_models_lodo(train_datasets=['MDTB', 'Language', 'WMFS', 'Demand', 'Soma
                     add_rest=[False, False, True, True, True, False, True],
                     std_cortex=['parcel', 'parcel', 'global', 'parcel', 'global', 'parcel', 'parcel'],
                     logalpha=[8, 8, 8, 8, 8, 10, 8],
-                    model='avg',   # "avg" or "bayes"
+                    model='avg',
                     method='L2reghalf',
                     parcellation='Icosahedron1002',
                     cerebellum='MNISymC3',
                     cortical_act='avg',
                     eval_id='Fus-avg',
                     save_model=True):
-   
-   # get other datasets models and weights
-   if model == 'avg' or model == 'group':
-      coef_list = []
-      for i, (la, tdata, tses) in enumerate(zip(logalpha, train_datasets, train_ses)):
-         print(f'Loading {model} model for {tdata} - {tses}')
-         mname = f"{tdata}_{tses}_{parcellation}_{method}"
-         model_path = os.path.join(gl.conn_dir,cerebellum,'train',mname)
-         m = mname + f"_A{la}_{model}"
-         fname = model_path + f"/{m}"
-         conn_mo, info = cio.load_model(fname)
-         coef_list.append(rm.std_data(conn_mo.coef_, 'global'))
-   elif model == 'bayes':
-      # Decompose Variances and get weights
-      data = np.load("/home/UWO/ashahb7/Github/bayes_temp/bestSTD_product_matrix.npz", allow_pickle=True)
-      indices = []
-      for ds, la in zip(train_datasets, logalpha):
-         indices.append(np.where((data['dataset_vec'] == ds) & (data['logalpha_vec'] == la))[0])
-      indices = np.concatenate(indices)
-      product_la = data['product_matrix'][np.ix_(indices, indices)]
-      dataset_vec_la = data['dataset_vec'][indices]
-      sub_vec_la = data['sub_vec'][indices]
-      part_vec_la = data['part_vec'][indices]
-      # Solve
-      print('Decomposing variances ...')
-      full_var_decom_df = rm.decompose_variance_scaled_from_SS(product_la, dataset_vec_la, sub_vec_la, part_vec_la)
+   """Sum standardized dataset models while holding out the evaluation dataset.
 
-      # Get the models
-      coef_list = []
-      for i, (la, tdata, tses) in enumerate(zip(logalpha, train_datasets, train_ses)):
-         print(f'\nLoading models for {tdata} - {la} - {tses} ...')
-         mname = f"{tdata}_{tses}_{parcellation}_{method}"
-         model_path = os.path.join(gl.conn_dir,cerebellum,'train',mname)
-         T = fdata.get_dataset_class(gl.base_dir, dataset=tdata).get_participants()
+   Args:
+      train_datasets: Datasets contributing fitted models.
+      train_ses: Training session for each training dataset.
+      eval_datasets: Datasets on which to evaluate the fused models.
+      eval_ses: Session for each evaluation dataset.
+      add_rest: Whether to add rest for each evaluation dataset.
+      std_cortex: Cortical standardization for each evaluation dataset.
+      logalpha: Log regularization value for each training dataset.
+      model: Use averaged subject models (``'avg'``) or group fits (``'group'``).
+      method: Estimator class name from ``model.py``.
+      parcellation: Cortical parcellation name.
+      cerebellum: Cerebellar atlas name.
+      cortical_act: Cortical activity mode, as in ``eval_models``.
+      eval_id: Suffix for the combined evaluation TSV.
+      save_model: Save each fused model as well as its evaluation summary.
+   """
 
-         for s,subj in enumerate(T.participant_id):
-            print('  subject -',subj)
-            m = mname + f"_A{la}_{subj}"
-            fname = model_path + f"/{m}"
-            conn_mo, info = cio.load_model(fname)
+   if model not in ('avg', 'group'):
+      raise ValueError("model must be 'avg' or 'group'")
 
-            # find the corresponding weight in the decomposition
-            row = full_var_decom_df[
-               (full_var_decom_df['train_dataset'] == tdata) &
-               (full_var_decom_df['subj_id'] == subj)
-            ]
-
-            if row['v_m'].values[0] > 0 and row['v_s'].values[0] > 0 and row['v_d'].values[0] > 0:
-               weight = 1 / (row['sc'].values[0]) / (row['v_m'].values[0] + row['v_s'].values[0] + row['v_d'].values[0])
-            else:
-               weight = 0
-
-            if s == 0:
-               dataset_coef = conn_mo.coef_ * weight
-            else:
-               dataset_coef += conn_mo.coef_ * weight
-
-         coef_list.append(dataset_coef)
+   coef_list = []
+   for la, tdata, tses in zip(logalpha, train_datasets, train_ses):
+      print(f'Loading {model} model for {tdata} - {tses}')
+      mname = f"{tdata}_{tses}_{parcellation}_{method}"
+      model_path = os.path.join(gl.conn_dir,cerebellum,'train',mname)
+      m = mname + f"_A{la}_{model}"
+      fname = model_path + f"/{m}"
+      conn_mo, info = cio.load_model(fname)
+      coef_list.append(rm.std_data(conn_mo.coef_, 'global'))
 
    all_df = pd.DataFrame()
    for i, edata in enumerate(eval_datasets):
@@ -708,6 +725,20 @@ def fuse_voxel_lodo(train_datasets=['MDTB', 'Language', 'WMFS', 'Demand', 'Somat
                     parcellation='Icosahedron1002',
                     cerebellum='MNISymC3',
                     eval_id="Fus-lodo-voxel"):
+   """Fuse split-half models using voxel-wise reliability and evaluate held-out datasets.
+
+   Args:
+      train_datasets: Datasets contributing saved ``'avg-half'`` models.
+      train_ses: Training session for each training dataset.
+      eval_datasets: Datasets on which to evaluate the fused models.
+      eval_ses: Session for each evaluation dataset.
+      logalpha: Log regularization value for each training dataset.
+      method: Estimator class name. The saved fits must include split-half coefficients.
+      parcellation: Cortical parcellation name.
+      cerebellum: Cerebellar atlas name.
+      eval_id: Suffix for the combined evaluation TSV.
+   """
+
    coef_list = []
    rel_map_list = []
    for i, (la, tdata, tses) in enumerate(zip(logalpha, train_datasets, train_ses)):
@@ -785,6 +816,23 @@ def fuse_all_models(train_datasets=['MDTB', 'Language', 'WMFS', 'Demand', 'Somat
                     cerebellum='MNISymC3',
                     fuse_id='Fus-all',
                     save=True):
+   """Average the normalized coefficient matrices of all specified dataset models.
+
+   Args:
+      train_datasets: Datasets contributing fitted models.
+      train_ses: Training session for each training dataset.
+      logalpha: Log regularization value for each training dataset.
+      weight: Weight for each dataset, in training order.
+      method: Estimator class name from ``model.py``.
+      model: Suffix of the saved dataset-level fits, such as ``'avg'``.
+      parcellation: Cortical parcellation name.
+      cerebellum: Cerebellar atlas name.
+      fuse_id: Suffix for the fused model filename.
+      save: Write the fused model and its metadata to disk.
+
+   Returns:
+      tuple: Fused model and metadata dictionary.
+   """
 
    # Load all avg models of datasets
    coef_list = []
@@ -831,7 +879,19 @@ def train_global_model(train_dscode=''.join(gl.dscode),
                        exc_net=None,
                        hippocampus=None,
                        append=False):
-   """Train a global model for the given dataset and session by concatenating dataset models."""
+   """Fit global models on combined group activity from multiple datasets.
+
+   Args:
+      train_dscode: Concatenated training dataset codes from ``globals.dscode``.
+      method: Estimator class name from ``model.py``.
+      cerebellum: Cerebellar atlas name.
+      parcellation: Cortical parcellation name.
+      mname_ext: Optional extension for the model filename.
+      logalpha_list: Log regularization values. ``None`` uses the estimator default.
+      exc_net: Optional Yeo network number to exclude from the training predictors.
+      hippocampus: Optional hippocampal atlas to include among the predictors.
+      append: Append to the existing training summary.
+   """
 
    config = rm.get_train_config(train_dataset = train_dscode,
                                 method = method,
@@ -861,12 +921,27 @@ def eval_global_model(train_dscode=''.join(gl.dscode),
                       hippocampus=None,
                       append=False,
                       eval_id='MdWfIbDeNiSoScLa-global-Cavg'):
-   """Evaluate a global model for the given dataset and session"""
+   """Evaluate saved global models using group-average cortical activity.
+
+   Args:
+      train_dscode: Concatenated dataset codes in the saved model names.
+      eval_dataset: Evaluation dataset. Session, rest, and standardization are read
+         from the settings for this dataset in ``globals.py``.
+      parcellation: Cortical parcellation used for training and evaluation.
+      cerebellum: Cerebellar atlas name.
+      method: Estimator class name from ``model.py``.
+      mname_ext: Optional extension in the model filename.
+      logalpha_list: Log regularization values. ``None`` matches an unsuffixed fit.
+      hippocampus: Optional hippocampal atlas used when fitting the model.
+      append: Append to an existing evaluation TSV.
+      eval_id: Suffix for the summary TSV filename.
+   """
       
    indx = gl.datasets.index(eval_dataset)
 
    eval_config = rm.get_eval_config(eval_dataset=eval_dataset,
                                     eval_ses=gl.sessions[indx],
+                                    parcellation=parcellation,
                                     add_rest=gl.add_rest[indx],
                                     std_cortex=gl.std_cortex[indx],
                                     cortical_act='avg',
@@ -941,7 +1016,32 @@ def eval_mix_model(train_dscode='WfIbDeNiSoScLa',
                    dir_extra='_CV',
                    mix_params=np.linspace(0,100,11),
                    append=False):
-   
+   """Evaluate mixtures of saved global and subject-specific model weights.
+
+   Args:
+      train_dscode: Concatenated dataset codes in the global model name.
+      eval_dataset: Dataset for evaluation and the subject-specific fits.
+      eval_ses: Session for evaluation and the subject-specific fits.
+      add_rest: Include an explicit rest condition.
+      std_cortex: Cortical standardization mode.
+      std_cerebellum: Cerebellar standardization mode.
+      run: Selected evaluation runs or ``'all'``.
+      parcellation: Cortical parcellation name.
+      cerebellum: Cerebellar atlas name.
+      method: Estimator class name from ``model.py``.
+      crossed: Cross-validation mode, such as ``'half'`` or ``None``.
+      eval_type: Functional Fusion data type.
+      global_logalpha: Log regularization value of the global model.
+      logalpha_list: Log regularization values of the subject-specific models.
+      cond_num: Condition selection passed to the evaluation configuration.
+      subj_list: Subject selection for evaluation.
+      cortical_act: Cortical activity mode, as in ``eval_models``.
+      eval_id: Suffix for the summary TSV filename.
+      dir_extra: Suffix for the subject-model training directory and model base name.
+      mix_params: Percentages of individual model weights to evaluate.
+      append: Append to an existing evaluation TSV.
+   """
+
    # Load the fusion lodo model
    print(f'Loading Fusion global model for {train_dscode}')
    mname = f"{train_dscode}_{parcellation}_{method}"
@@ -1075,9 +1175,6 @@ if __name__ == "__main__":
                       method=method, cerebellum=cereb_atlas, parcellation=parcellation,
                       cortical_cerebellar_act='avg', logalpha_list=[best_la])
 
-         # print(f'Train: {train_dataset} - bayes')
-         # bayes_avrg_model(train_data=train_dataset, train_ses=train_ses, method=method, cerebellum=cereb_atlas)
-
       for eval_dataset, (eval_ses, add_rest, std_cortex, models) in eval_types.items():
          if do_eval:
             for model in models:
@@ -1132,10 +1229,10 @@ if __name__ == "__main__":
                          train_ses=[value[0] for value in train_types.values()],
                          eval_datasets=list(eval_types.keys()),
                          eval_ses=[value[0] for value in eval_types.values()],
-                         logalpha=[value[1] for value in train_types.values()],
+                         logalpha=[value[3] for value in train_types.values()],
                         #  weight=[1]*len(train_types),
                          weight='voxel-rel-WTA',
-                         model=model,   # "avg" or "bayes"
+                         model=model,
                          method=method,
                          parcellation=parcellation,
                          cerebellum=cereb_atlas,
@@ -1151,7 +1248,7 @@ if __name__ == "__main__":
                            add_rest=[value[1] for value in eval_types.values()],
                            std_cortex=[value[2] for value in eval_types.values()],
                            logalpha=[value[3] for value in train_types.values()],
-                           model=model,   # "avg" or "group" or "bayes"
+                           model=model,
                            method=method,
                            parcellation=parcellation,
                            cerebellum=cereb_atlas,
