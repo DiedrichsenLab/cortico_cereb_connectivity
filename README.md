@@ -78,6 +78,7 @@ Full connectivity maps:
 | 1. Model generalization | [01_Generalization.ipynb](notebooks/10.%20Shahbazi_2027/01_Generalization.ipynb) | Cross-dataset prediction performance, model comparisons, and statistical tests |
 | 2. Model weights | [02_weightanalysis.ipynb](notebooks/10.%20Shahbazi_2027/02_weightanalysis.ipynb) | Weight sparsity, Ridge–NNLS agreement, and cerebellar maps |
 | 3. Yeo networks | [03_yeonetworks.ipynb](notebooks/10.%20Shahbazi_2027/03_yeonetworks.ipynb) | Network projections, convergence, network size, and the effect of excluding networks during training |
+| Limbic B exclusion | [04_limbicB.ipynb](notebooks/10.%20Shahbazi_2027/04_limbicB.ipynb) | Unilateral and bilateral prediction loss across subjects and datasets |
 
 The [paper notebook index](notebooks/10.%20Shahbazi_2027/README.md) lists individual panels, reported tests, and the workflows that produce the inputs.
 
