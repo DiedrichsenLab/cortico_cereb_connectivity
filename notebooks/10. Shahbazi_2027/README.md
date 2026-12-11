@@ -11,6 +11,7 @@ Open the notebook for the result you are reading. Each notebook links to the inp
 | Weight sparsity and Ridge–NNLS overlap and correlation | [Model weights](02_weightanalysis.ipynb), reported weight summaries |
 | Figure 3A and 3B, convergence and network size | [Yeo networks](03_yeonetworks.ipynb), panels A and B |
 | Network exclusion during training and Yeo projection maps | [Yeo networks](03_yeonetworks.ipynb), after panel B |
+| Unilateral and bilateral prediction loss after Limbic B exclusion | [Limbic B exclusion](04_limbicB.ipynb) |
 
 The table reflects the panels and tests implemented in the current notebooks. Figure numbering and coverage can be reconciled with the manuscript as it develops.
 
