@@ -13,7 +13,6 @@ import pandas as pd
 import nibabel as nb
 from collections import defaultdict
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from sklearn.model_selection import cross_val_score
 import Functional_Fusion.atlas_map as at # from functional fusion module
 import Functional_Fusion.dataset as fdata # from functional fusion module
@@ -697,13 +696,8 @@ def save_XY_data(save_name, XX, YY, config, info_x, info_y, dataset=None):
 
    data_dir = Path(gl.conn_dir) / 'maps' / 'data_func'
    data_dir.mkdir(parents=True, exist_ok=True)
-   x_name = f'{save_name}_cortex.pscalar.nii'
-   y_name = f'{save_name}_cerebellum.dscalar.nii'
-   with TemporaryDirectory(dir=data_dir) as staging_dir:
-      for name, image in [(x_name, Xcifti), (y_name, Ycifti)]:
-         nb.save(image, Path(staging_dir) / name)
-      for name in (x_name, y_name):
-         (Path(staging_dir) / name).replace(data_dir / name)
+   nb.save(Xcifti, data_dir / f'{save_name}_cortex.pscalar.nii')
+   nb.save(Ycifti, data_dir / f'{save_name}_cerebellum.dscalar.nii')
 
 
 def _load_cortical_cifti(save_name, config):
