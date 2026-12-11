@@ -20,6 +20,19 @@ import cortico_cereb_connectivity.cio as cio
 import cortico_cereb_connectivity.model as c_model
 import cortico_cereb_connectivity.evaluation as ev
 
+def _save_eval_tsv(df, cerebellum, method, eval_id, dataset='all', session='all', append=False):
+    """Write an evaluation summary, optionally appending to an existing TSV."""
+    save_path = os.path.join(gl.conn_dir, cerebellum, 'eval')
+    os.makedirs(save_path, exist_ok=True)
+    if session != 'all':
+        dataset += session.removeprefix('ses-')
+    file_name = os.path.join(save_path, f"{dataset}_{method}_{eval_id}.tsv")
+    if append and os.path.isfile(file_name):
+        previous = pd.read_csv(file_name, sep='\t')
+        df = pd.concat([previous, df], ignore_index=True)
+    df.to_csv(file_name, index=False, sep='\t')
+
+
 def train_models(logalpha_list = [0, 2, 4, 6, 8, 10, 12],
                  crossed = "half",
                  type = "CondHalf",
@@ -194,9 +207,13 @@ def eval_models(logalpha_list = [0, 2, 4, 6, 8, 10, 12],
       dir_extra: Suffix for the training directory and model base name.
 
    Returns:
-      tuple: Summary DataFrame and voxel metrics for the final evaluation dataset.
+      tuple: Summary DataFrame and voxel metrics for all datasets in evaluation
+      order. Both contain results from the current call. ``append`` only affects
+      the saved TSVs.
    """
 
+   summaries = []
+   eval_voxels = defaultdict(list)
    for i,ed in enumerate(eval_dataset):
       dataset_std = std_cortex
       if dataset_std is None:
@@ -233,22 +250,13 @@ def eval_models(logalpha_list = [0, 2, 4, 6, 8, 10, 12],
             mname.append(f"{train_dataset}_{train_ses}_{eval_config['parcellation']}_{method}{dir_extra}")
 
       df, df_voxels = rm.eval_model(dirname,mname,eval_config,model_config)
-      save_path = gl.conn_dir+ f"/{cerebellum}/eval"
+      _save_eval_tsv(df, cerebellum, method, eval_id, ed, eval_ses, append=append)
+      summaries.append(df)
+      for key, values in df_voxels.items():
+         eval_voxels[key].extend(values)
 
-      if not os.path.isdir(save_path):
-         os.mkdir(save_path)
-      else:
-         pass
-      ename = eval_config['eval_dataset']
-      if eval_config['eval_ses'] != 'all':
-         ses_code = eval_config['eval_ses'].split('-')[1]
-         ename = eval_config['eval_dataset'] + ses_code
-      file_name = save_path + f"/{ename}_{method}_{eval_id}.tsv"
-      if os.path.isfile(file_name) & append:
-         dd = pd.read_csv(file_name, sep='\t')
-         df = pd.concat([dd, df], ignore_index=True)
-      df.to_csv(file_name, index = False, sep='\t')
-   return df,df_voxels
+   eval_df = pd.concat(summaries, ignore_index=True) if summaries else pd.DataFrame()
+   return eval_df, eval_voxels
 
 
 def eval_region_models(ext_list = [0, 2, 4, 6, 8, 10, 12],
@@ -291,8 +299,9 @@ def eval_region_models(ext_list = [0, 2, 4, 6, 8, 10, 12],
       add_rest: Include an explicit rest condition.
       std_cortex: Override the cortical standardization default for each dataset.
       std_cerebellum: Cerebellar standardization mode, or ``None`` to skip it.
-      subj_list: Requested evaluation subjects. The current loop uses all participants.
-      model_subj_list: Requested subject selection for loading subject-specific fits.
+      subj_list: Evaluation subject IDs, indices, a subject count, or ``'all'``.
+      model_subj_list: Subjects to hold out of the training models, in evaluation
+         order. ``'all'`` uses the same IDs as the selected evaluation subjects.
       model: Select ``'avg-half'`` or leave-one-subject-out (``'loo'``) models.
       mix_param: Legacy argument for mixing weights.
       append: Append to an existing regional summary TSV.
@@ -304,10 +313,9 @@ def eval_region_models(ext_list = [0, 2, 4, 6, 8, 10, 12],
       if dataset_std is None:
          dataset_std = 'global' if ed in ('Somatotopic', 'WMFS') else 'parcel'
 
-      config = rm.get_eval_config(train_dataset=train_dataset,
-                                 eval_dataset=ed,
+      config = rm.get_eval_config(eval_dataset=ed,
                                  eval_ses=eval_ses,
-                                 eval_run=eval_run,
+                                 run=eval_run,
                                  parcellation=parcellation,
                                  crossed=crossed, # "half", # or None
                                  type=eval_type[i],
@@ -317,36 +325,47 @@ def eval_region_models(ext_list = [0, 2, 4, 6, 8, 10, 12],
                                  std_cortex=dataset_std,
                                  std_cerebellum=std_cerebellum,
                                  subj_list=subj_list,
-                                 model_subj_list=model_subj_list,
-                                 model=model,
-                                 mix_param=mix_param)
-      
-      config["subj_list"] = fdata.get_dataset_class(gl.base_dir, dataset=config["eval_dataset"]).get_participants().participant_id
-
-      dirname=[]
-      mname=[]
-      for a in ext_list:
-         dirname.append(f"{train_dataset}_{train_ses}_{config['parcellation']}_{method}")
-         mname.append(f"{train_dataset}_{train_ses}_{config['parcellation']}_{method}_A{a}")
+                                 cortical_act='ind')
+      subjects = rm.get_subj_list(subj_list, ed)
+      mname_base = f"{train_dataset}_{train_ses}_{parcellation}_{method}"
 
       # initialize eval dictionary
       eval_df = pd.DataFrame()
-      eval_voxels = defaultdict(list)
       conn_model_list = []
       conn_info_list = []
 
-      if config['model'] == 'avg-half':
-         for d,m in zip(dirname,mname):
-            model_path = os.path.join(gl.conn_dir,config['cerebellum'],'train',d)
-            fname = model_path + f"/{m}_{config['model']}"
+      if model not in ('avg-half', 'loo'):
+         raise ValueError("model must be 'avg-half' or 'loo'")
+      if model == 'loo':
+         model_subjects = subjects
+         if not (isinstance(model_subj_list, str) and model_subj_list == 'all'):
+            model_subjects = rm.get_subj_list(model_subj_list, train_dataset)
+         if len(model_subjects) != len(subjects):
+            raise ValueError('Provide one held-out training subject per evaluation subject.')
+
+      for a in ext_list:
+         mext = f"_A{a}" if a is not None else ''
+         if model == 'avg-half':
+            model_path = os.path.join(gl.conn_dir,cerebellum,'train',mname_base)
+            fname = model_path + f"/{mname_base}{mext}_{model}"
             mo,inf = cio.load_model(fname)
-            conn_model_list.append(mo)
-            conn_info_list.append(inf)
-      elif config['model'] == 'loo':
-         conn_model_list, conn_info_list = rm.get_fitted_models(dirname,mname,config)
-      
+         else:
+            mo,inf = rm.calc_avrg_model(train_dataset, mname_base, mext,
+                                        cerebellum=cerebellum, avrg_mode='loo_sep',
+                                        model_subj=model_subjects)
+         conn_model_list.append(mo)
+         conn_info_list.append(inf)
+
+      # Use the same atlas labels for every subject.
+      atlas, _ = at.get_atlas(cerebellum, gl.atlas_dir)
+      atlas_dir = os.path.join(gl.atlas_dir, 'tpl-MNI152NLin2009cSymC')
+      atlas_fname = 'atl-NettekovenSym32_space-MNI152NLin2009cSymC_probseg.nii'
+      U = atlas.read_data(os.path.join(atlas_dir, atlas_fname))
+      atlas_labels = np.argmax(U, axis=0)+1
+      _, _, atlas_names = nt.read_lut(os.path.join(atlas_dir, 'atl-NettekovenSym32.lut'))
+
       # loop over subjects
-      for i, sub in enumerate(config["subj_list"]):
+      for i, sub in enumerate(subjects):
          print(f'- Evaluate {sub}')
 
          YY, info, _ = fdata.get_dataset(gl.base_dir,
@@ -378,9 +397,9 @@ def eval_region_models(ext_list = [0, 2, 4, 6, 8, 10, 12],
             X,info = rm.add_rest(X,info)
 
          # eval only on some runs?
-         if config["eval_run"]!='all':
-            if isinstance(config["eval_run"], list):
-               run_mask = info['run'].isin(config["eval_run"])
+         if config["run"]!='all':
+            if isinstance(config["run"], list):
+               run_mask = info['run'].isin(config["run"])
                Y = Y[run_mask.values, :]
                X = X[run_mask.values, :]
                info = info[run_mask]
@@ -396,16 +415,7 @@ def eval_region_models(ext_list = [0, 2, 4, 6, 8, 10, 12],
 
          # cross the halves within each session
          if config["crossed"] is not None:
-            Y = rm.cross_data(Y,info,config["crossed"])
-
-         # Get the atlas for the cerebellum
-         atlas, _ = at.get_atlas(config["cerebellum"])
-         atlas_dir = '/cifs/diedrichsen/data/FunctionalFusion/Atlases/tpl-MNI152NLin2009cSymC'
-         atlas_fname = 'atl-NettekovenSym32_space-MNI152NLin2009cSymC_probseg.nii'
-         U = atlas.read_data(f'{atlas_dir}/{atlas_fname}')
-         U = U.T
-         atlas_labels = np.argmax(U, axis=1)+1
-         _, _, atlas_names = nt.read_lut(f'{atlas_dir}/atl-NettekovenSym32.lut')
+            Y, _ = rm.cross_data(Y,info,config["crossed"])
          
          # Loop over models
          for conn_mo, conn_info in zip(conn_model_list, conn_info_list):
@@ -439,35 +449,15 @@ def eval_region_models(ext_list = [0, 2, 4, 6, 8, 10, 12],
                   if not isinstance(value,(list,pd.Series,np.ndarray)):
                      eval_sub.update({key: value})
 
-               # add evaluation (summary)
+               eval_sub['model'] = model
                evals = rm.eval_metrics(Y=Y_region, Y_pred=Y_pred, info = info)
-
-               # add evaluation (voxels)
                for k, v in evals.items():
-                  if "vox" in k:
-                     eval_voxels[k].append(v)
-                  else:
+                  if "vox" not in k:
                      eval_sub[k]=v
 
-               # don't save voxel data to summary
                eval_df = pd.concat([eval_df,pd.DataFrame(eval_sub,index=[0])],ignore_index= True)
 
-
-      save_path = gl.conn_dir+ f"/{cerebellum}/eval"
-
-      if not os.path.isdir(save_path):
-         os.mkdir(save_path)
-      else:
-         pass
-      ename = config['eval_dataset']
-      if config['eval_ses'] != 'all':
-         ses_code = config['eval_ses'].split('-')[1]
-         ename = config['eval_dataset'] + ses_code
-      file_name = save_path + f"/{ename}_{method}_{eval_id}.tsv"
-      if os.path.isfile(file_name) & append:
-         dd = pd.read_csv(file_name, sep='\t')
-         eval_df = pd.concat([dd, eval_df], ignore_index=True)
-      eval_df.to_csv(file_name, index = False, sep='\t')
+      _save_eval_tsv(eval_df, cerebellum, method, eval_id, ed, eval_ses, append=append)
 
 
 def fuse_models_loso(train_datasets=['MDTB', 'Language', 'WMFS', 'Demand', 'Somatotopic', 'Nishimoto', 'IBC'],
@@ -481,8 +471,6 @@ def fuse_models_loso(train_datasets=['MDTB', 'Language', 'WMFS', 'Demand', 'Soma
                     parcellation='Icosahedron1002',
                     cerebellum='MNISymC3',
                     eval_id='Fus-avg'):
-    
-   # First load all basic dataset models
    """Evaluate fused models that hold out each evaluation subject in turn.
 
    Args:
@@ -500,21 +488,26 @@ def fuse_models_loso(train_datasets=['MDTB', 'Language', 'WMFS', 'Demand', 'Soma
       eval_id: Suffix for the per-dataset summary TSVs.
    """
 
+   voxel_weight = isinstance(weight, str) and weight in ('voxel-rel', 'voxel-rel-WTA')
+   if voxel_weight and method != 'L2reghalf':
+      raise ValueError('Voxel reliability weights require L2reghalf models.')
+
    coef_list = []
    num_subj = []
    rel_map_list = []
    loo_weights = [1] * len(train_datasets)
-   for i, (la, tdata, tses) in enumerate(zip(logalpha, train_datasets, train_ses)):
-      print(f'Loading avg model for {tdata} - {tses}')
+   for la, tdata, tses in zip(logalpha, train_datasets, train_ses):
+      print(f'Loading {model} model for {tdata} - {tses}')
       mname = f"{tdata}_{tses}_{parcellation}_{method}"
       model_path = os.path.join(gl.conn_dir,cerebellum,'train',mname)
-      m = mname + f"_A{la}_{model}"
+      mext = f"_A{la}" if la is not None else ''
+      m = mname + f"{mext}_{model}"
       fname = model_path + f"/{m}"
       conn_mo, info = cio.load_model(fname)
       coef_list.append(conn_mo.coef_)
 
       # Calculate the reliability map for the model
-      if isinstance(weight, str) and 'voxel-rel' in weight and method=='L2reghalf':
+      if voxel_weight:
          _, R_vox = ev.calculate_R(conn_mo.coef_1.T, conn_mo.coef_2.T)
          rel_map_list.append(2*R_vox / (R_vox + 1))
 
@@ -526,44 +519,44 @@ def fuse_models_loso(train_datasets=['MDTB', 'Language', 'WMFS', 'Demand', 'Soma
       print(f'\n Fusing models for {edata}')
       # Next get all individual models from the evaluation dataset  
       indx = train_datasets.index(edata)
-      dataset = fdata.get_dataset_class(gl.base_dir, dataset=edata)
-      T = dataset.get_participants()
+      subjects = rm.get_subj_list('all', edata)
 
       mname = f"{edata}_{train_ses[indx]}_{parcellation}_{method}"
-      mext = f"_A{logalpha[indx]}"
-      config = rm.get_eval_config(eval_dataset=edata,
-                                  eval_ses=eval_ses[i],
-                                  parcellation=parcellation,
-                                  crossed='half', # "half", # or None
-                                  type='CondHalf',
-                                  cerebellum=cerebellum,
-                                  add_rest=True,
-                                  std_cortex='global' if edata=='Somatotopic' or edata=='WMFS' else 'parcel',
-                                  std_cerebellum='global',
-                                  subj_list=list(T.participant_id),
-                                  model='loo')
-      
-      # Get individual models for the individual dataset
-      ind_models,info = rm.get_fitted_models([mname],[mext],config)
-      # Get the first (and only) model
-      ind_models = ind_models[0]
-      info = info[0]
-      
+      la = logalpha[indx]
+      mext = f"_A{la}" if la is not None else ''
+      eval_config = rm.get_eval_config(eval_dataset=edata,
+                                       eval_ses=eval_ses[i],
+                                       parcellation=parcellation,
+                                       crossed='half',
+                                       type='CondHalf',
+                                       cerebellum=cerebellum,
+                                       add_rest=True,
+                                       std_cortex='global' if edata in ('Somatotopic', 'WMFS') else 'parcel',
+                                       std_cerebellum='global',
+                                       subj_list=subjects)
+
+      # Average each coefficient estimate without the held-out subject.
+      parameters = ['coef_', 'coef_1', 'coef_2'] if voxel_weight else ['coef_']
+      loo_models,info = rm.calc_avrg_model(edata, mname, mext, cerebellum=cerebellum,
+                                          parameters=parameters, avrg_mode='loo_sep',
+                                          model_subj=subjects)
+
       # adjust the evaluation dataset weight with loo
-      if weight == 'num_subj':
-         loo_weights = num_subj.copy()
+      if isinstance(weight, str) and weight == 'num_subj':
+         loo_weights = np.array(num_subj, dtype=float)
          loo_weights[indx] -= 1
          loo_weights /= np.sum(loo_weights)
          loo_weights *= len(train_datasets)
-      elif isinstance(weight, list) and all(isinstance(w, int) for w in weight):
+         loo_weights = loo_weights.tolist()
+      elif not isinstance(weight, str):
          loo_weights = weight
 
       # Get the model for the fused dataset
       loo_fuse_models = []
       Coef = np.stack(coef_list,axis=0)
       rel_map = np.stack(rel_map_list, axis=0) if rel_map_list else None
-      for s,m in enumerate(ind_models):
-         print('Fuse model for subject',T.participant_id.iloc[s])
+      for sub,m in zip(subjects,loo_models):
+         print('Fuse model for subject',sub)
          Coef_dup = Coef.copy()
          if rel_map is not None:
             rel_map_dup = rel_map.copy()
@@ -572,12 +565,12 @@ def fuse_models_loso(train_datasets=['MDTB', 'Language', 'WMFS', 'Demand', 'Soma
       
          weight_norm = np.sqrt(np.nansum((Coef_dup**2),axis=(1,2),keepdims=True))
          if np.any(np.isinf(weight_norm)):
-            inf_indices = np.where(np.isinf(weight_norm))[0]
-            print(f"Warning: weight_norm contains inf values for dataset {train_datasets[inf_indices]}.")
+            inf_datasets = [train_datasets[j] for j in np.where(np.isinf(weight_norm))[0]]
+            print(f"Warning: weight_norm contains inf values for {inf_datasets}.")
          wCoef = Coef_dup/weight_norm
          wCoef = wCoef * np.array(loo_weights).reshape(-1,1,1)
 
-         if isinstance(weight, str) and 'voxel-rel' in weight and method=='L2reghalf':
+         if voxel_weight:
             _, R_vox = ev.calculate_R(m.coef_1.T, m.coef_2.T)
             rel_map_dup[indx,:] = 2*R_vox / (R_vox + 1)
 
@@ -594,25 +587,19 @@ def fuse_models_loso(train_datasets=['MDTB', 'Language', 'WMFS', 'Demand', 'Soma
          loo_fuse_models.append(m)
 
       # Needs to be wrapped in a list, as it is one model with a specific model per subject
-      config['model'] = [loo_fuse_models]
+      model_config = rm.get_model_config(dataset=edata, subj_list=subjects,
+                                         model=[loo_fuse_models], cerebellum=cerebellum)
       info['extension'] = eval_id
       info['logalpha'] = logalpha
       info['weight'] = loo_weights
 
-      config['train_info'] = [info]
-      df, df_voxels = rm.eval_model(None,None,config)
-      save_path = gl.conn_dir+ f"/{cerebellum}/eval"
-
-      ename = config['eval_dataset']
-      if config['eval_ses'] != 'all':
-         ses_code = config['eval_ses'].split('-')[1]
-         ename = config['eval_dataset'] + ses_code
-      file_name = save_path + f"/{ename}_{method}_{eval_id}.tsv"
+      model_config['train_info'] = [info]
+      df, _ = rm.eval_model(None, None, eval_config, model_config)
       df['train_dataset'] = ['Fusion'] * df.shape[0]
       df['model'] = ['loo']*df.shape[0]
       df['logalpha'] = [logalpha]*df.shape[0]
       df['weight'] = [loo_weights]*df.shape[0]
-      df.to_csv(file_name, index = False, sep='\t')
+      _save_eval_tsv(df, cerebellum, method, eval_id, edata, eval_ses[i])
       
 
 def fuse_models_lodo(train_datasets=['MDTB', 'Language', 'WMFS', 'Demand', 'Somatotopic', 'Nishimoto', 'IBC'],
@@ -711,9 +698,7 @@ def fuse_models_lodo(train_datasets=['MDTB', 'Language', 'WMFS', 'Demand', 'Soma
 
       all_df = pd.concat([all_df, df], ignore_index=True)
 
-   save_path = gl.conn_dir+ f"/{cerebellum}/eval"
-   file_name = save_path + f"/all_{method}_{eval_id}.tsv"
-   all_df.to_csv(file_name, index = False, sep='\t')
+   _save_eval_tsv(all_df, cerebellum, method, eval_id)
 
 
 def fuse_voxel_lodo(train_datasets=['MDTB', 'Language', 'WMFS', 'Demand', 'Somatotopic', 'Nishimoto', 'IBC'],
@@ -800,10 +785,7 @@ def fuse_voxel_lodo(train_datasets=['MDTB', 'Language', 'WMFS', 'Demand', 'Somat
 
       all_df = pd.concat([all_df, df], ignore_index=True)
 
-   # Save the results
-   save_path = gl.conn_dir+ f"/{cerebellum}/eval"
-   file_name = save_path + f"/all_{method}_{eval_id}.tsv"
-   all_df.to_csv(file_name, index = False, sep='\t')
+   _save_eval_tsv(all_df, cerebellum, method, eval_id)
 
 
 def fuse_all_models(train_datasets=['MDTB', 'Language', 'WMFS', 'Demand', 'Somatotopic', 'Nishimoto', 'IBC'],
@@ -979,20 +961,7 @@ def eval_global_model(train_dscode=''.join(gl.dscode),
 
       df_all = pd.concat([df_all, df], ignore_index=True)
 
-   save_path = gl.conn_dir+ f"/{cerebellum}/eval"
-   if not os.path.isdir(save_path):
-      os.mkdir(save_path)
-   else:
-      pass
-   ename = eval_config['eval_dataset']
-   if eval_config['eval_ses'] != 'all':
-      ses_code = eval_config['eval_ses'].split('-')[1]
-      ename = eval_config['eval_dataset'] + ses_code
-   file_name = save_path + f"/{ename}_{method}_{eval_id}.tsv"
-   if os.path.isfile(file_name) & append:
-      dd = pd.read_csv(file_name, sep='\t')
-      df_all = pd.concat([dd, df_all], ignore_index=True)
-   df_all.to_csv(file_name, index = False, sep='\t')
+   _save_eval_tsv(df_all, cerebellum, method, eval_id, eval_dataset, eval_config['eval_ses'], append=append)
 
 
 def eval_mix_model(train_dscode='WfIbDeNiSoScLa',
@@ -1082,20 +1051,7 @@ def eval_mix_model(train_dscode='WfIbDeNiSoScLa',
       df, _ = rm.eval_model(dirname,mname,eval_config,model_config)
       df_all = pd.concat([df_all, df], ignore_index=True)
 
-   save_path = gl.conn_dir+ f"/{cerebellum}/eval"
-   if not os.path.isdir(save_path):
-      os.mkdir(save_path)
-   else:
-      pass
-   ename = eval_config['eval_dataset']
-   if eval_config['eval_ses'] != 'all':
-      ses_code = eval_config['eval_ses'].split('-')[1]
-      ename = eval_config['eval_dataset'] + ses_code
-   file_name = save_path + f"/{ename}_{method}_{eval_id}.tsv"
-   if os.path.isfile(file_name) & append:
-      dd = pd.read_csv(file_name, sep='\t')
-      df_all = pd.concat([dd, df_all], ignore_index=True)
-   df_all.to_csv(file_name, index = False, sep='\t')
+   _save_eval_tsv(df_all, cerebellum, method, eval_id, eval_dataset, eval_ses, append=append)
 
 
 if __name__ == "__main__":
@@ -1223,15 +1179,15 @@ if __name__ == "__main__":
                                  add_rest=add_rest, std_cortex=std_cortex, model='loo', method=method, ext_list=[best_la], eval_id=eval_id)
                
    if do_loso_fuse:
+      voxel_weight = method == 'L2reghalf'
+      eval_id = 'Fus06-bestSTD-voxel-WTA' if voxel_weight else 'Fus06-bestSTD'
       for model in models:
-         eval_id = "Fus06-bestSTD-voxel-WTA"# + model
          fuse_models_loso(train_datasets=list(train_types.keys()),
                          train_ses=[value[0] for value in train_types.values()],
                          eval_datasets=list(eval_types.keys()),
                          eval_ses=[value[0] for value in eval_types.values()],
                          logalpha=[value[3] for value in train_types.values()],
-                        #  weight=[1]*len(train_types),
-                         weight='voxel-rel-WTA',
+                         weight='voxel-rel-WTA' if voxel_weight else [1]*len(train_types),
                          model=model,
                          method=method,
                          parcellation=parcellation,

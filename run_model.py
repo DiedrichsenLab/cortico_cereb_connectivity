@@ -862,7 +862,7 @@ def train_model(config, save_path=None, mname=None, save_name=None):
 
          # Save the individuals model and info files
          cio.save_model(conn_model, model_info, save_path + "/" + mname_spec)
-         train_info = pd.concat([train_info, pd.DataFrame(model_info)], ignore_index=True)
+         train_info = pd.concat([train_info, pd.DataFrame([model_info])], ignore_index=True)
 
    # Save training information
    train_info.to_csv(train_info_name, sep='\t')
@@ -1464,15 +1464,14 @@ def calc_avrg_model(train_dataset,
             setattr(avrg_model[s],p,attr_value)
          
    # Assemble the summary
-   # first fill in NoneTypes with Nans. This is a specific case for WTA
-   df.logalpha.fillna(value=np.nan, inplace=True)
+   logalpha = df.logalpha.iloc[0]
    dict = {'train_dataset': df.train_dataset[0],
            'train_ses': df.train_ses[0],
            'train_type': df.type[0],
            'cerebellum': df.cerebellum[0],
            'cortex': df.cortex[0],
            'method': df.method[0],
-           'logalpha': float(df.logalpha[0])
+           'logalpha': float(logalpha) if pd.notna(logalpha) else np.nan
            }
    
    # save dict as json
